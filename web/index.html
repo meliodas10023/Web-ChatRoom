@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CloudChat - Enterprise Messaging</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- 登录页 -->
+<div class="auth-overlay" id="authPanel">
+<div class="auth-card">
+  <div class="auth-logo">
+    <div class="icon">
+      <svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.2L4 17.2V4h16v12z"/></svg>
+    </div>
+    <h1>CloudChat</h1>
+    <p>Enterprise Real-time Messaging Platform</p>
+  </div>
+  <div class="auth-field">
+    <label>Username</label>
+    <input type="text" id="username" placeholder="Enter your username" autocomplete="off">
+  </div>
+  <div class="auth-field">
+    <label>Password</label>
+    <input type="password" id="password" placeholder="Enter your password" onkeydown="if(event.key==='Enter')doLogin()">
+  </div>
+  <button class="auth-btn auth-btn-primary" onclick="doLogin()">Sign In</button>
+  <button class="auth-btn auth-btn-secondary" onclick="doRegister()">Create Account</button>
+  <div class="auth-msg" id="authMsg"></div>
+</div>
+</div>
+
+<!-- 聊天主界面 -->
+<div class="app" id="chatPanel">
+<div class="app-layout">
+  <!-- 左侧边栏 -->
+  <div class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-avatar" id="myAvatar"></div>
+      <div class="sidebar-info">
+        <div class="name" id="myName"></div>
+        <div class="status"><span class="conn-status connected" id="connDot"></span><span id="connText">Online</span></div>
+      </div>
+    </div>
+    <div class="sidebar-brand">
+      <h3>Channels</h3>
+    </div>
+    <div class="sidebar-list">
+      <div class="sidebar-item active">
+        <div class="room-icon">
+          <svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.2L4 17.2V4h16v12z"/></svg>
+        </div>
+        <div class="room-info">
+          <div class="room-name"># general</div>
+          <div class="room-desc" id="roomDesc">Welcome to the chatroom</div>
+        </div>
+      </div>
+    </div>
+    <div class="sidebar-footer">
+      <button onclick="doLogout()">
+        <svg viewBox="0 0 24 24"><path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg>
+        Sign Out
+      </button>
+    </div>
+  </div>
+
+  <!-- 右侧聊天区 -->
+  <div class="chat-main">
+    <div class="chat-topbar">
+      <div class="chat-topbar-left">
+        <button class="topbar-btn" id="menuBtn" onclick="toggleSidebar()" style="display:none">
+          <svg viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg>
+        </button>
+        <h2># general</h2>
+        <span class="online" id="onlineCount">0 online</span>
+      </div>
+    </div>
+    <div id="messages"></div>
+    <div class="chat-footer">
+      <div class="chat-footer-inner">
+        <textarea id="msgInput" rows="1" placeholder="Type a message..." onkeydown="handleKey(event)"></textarea>
+        <button class="send-btn" id="sendBtn" onclick="doSend()">
+          <svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+          Send
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

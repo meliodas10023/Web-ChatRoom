@@ -1,0 +1,13 @@
+# Build artifacts
+build/
+*.o
+*.d
+
+# Binaries
+chatserver
+benchmark
+ws_bench
+
+# IDE
+.vscode/
+.claude/

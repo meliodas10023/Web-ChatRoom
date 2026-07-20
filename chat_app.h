@@ -308,7 +308,8 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                                 + "\",\"text\":\"" + json_escape(m) + "\"}";
                             std::string frame = ws_encode_frame(WS_TEXT, json_msg);
                             size_t off = 0;
-                            while (off < frame.size()) {
+                            while (off < frame.size()) { // ，逐条编码为 WS 帧发送
+
                                 ssize_t wn = co_await AsyncWrite(client_fd, frame.data() + off, frame.size() - off);
                                 if (wn <= 0) goto ws_cleanup;
                                 off += wn;
@@ -412,7 +413,13 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                         }
                         continue;
                     }
-
+                    /*
+                       WS_TEXT  (0x1) → 处理聊天消息：
+                        → 当前时间 + 用户名 + 消息 → Redis RPUSH 存储
+                        → LTRIM 保留最近 200 条
+                        → 构造 JSON → g_ws_manager.broadcast() 广播给所有人
+                    
+                    */
                     if (opcode == WS_TEXT && !payload.empty()) {
                         // 文本帧：客户端发来的聊天消息（纯文本内容）
                         std::string time_str = current_time_str();
@@ -455,7 +462,12 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
 
             // --- GET / : 返回聊天应用的 HTML 前端页面 ---
             if (req.method == "GET" && req.path == "/") {
-                resp = HttpResponse::ok(HTML_PAGE);
+                resp = serve_static("/index.html");
+            }
+            // --- GET /style.css, /app.js : 静态资源 ---
+            else if (req.method == "GET" &&
+                     (req.path == "/style.css" || req.path == "/app.js")) {
+                resp = serve_static(req.path);
             }
             // --- POST /api/register : 用户注册 ---
             // 请求体 JSON: {"username": "xxx", "password": "xxx"}
