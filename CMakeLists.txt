@@ -8,6 +8,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # 编译选项
 add_compile_options(-Wall -O2)
 
+# 头文件目录
+include_directories(${CMAKE_SOURCE_DIR}/include)
+
 # 查找 MySQL 头文件路径
 find_path(MYSQL_INCLUDE_DIR mysql.h
     PATHS /usr/include/mysql /usr/local/include/mysql
@@ -36,15 +39,15 @@ set(COMMON_LIBS
 )
 
 # 主目标: chatserver
-add_executable(chatserver main.cpp)
+add_executable(chatserver src/main.cpp)
 target_link_libraries(chatserver PRIVATE ${COMMON_LIBS})
 
 # 基准测试: benchmark
-add_executable(benchmark benchmark.cpp)
+add_executable(benchmark src/benchmark.cpp)
 target_link_libraries(benchmark PRIVATE Threads::Threads)
 
 # WebSocket 基准测试: ws_bench
-add_executable(ws_bench ws_bench.cpp)
+add_executable(ws_bench src/ws_bench.cpp)
 target_link_libraries(ws_bench PRIVATE Threads::Threads)
 
 # 安装 web 静态文件到构建目录
