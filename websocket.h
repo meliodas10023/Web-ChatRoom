@@ -107,9 +107,9 @@ enum WSOpcode : uint8_t {
 };
 
 struct WSFrame {
-    bool fin = true;
-    uint8_t opcode = WS_TEXT;
-    std::string payload;
+    bool fin = true;  //  是否是消息的最后一帧
+    uint8_t opcode = WS_TEXT; // 操作码
+    std::string payload; // 载荷数据
 };
 
 // 编码一个 WebSocket 帧（服务器发送，不需要 mask）

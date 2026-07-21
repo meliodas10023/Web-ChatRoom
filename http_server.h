@@ -133,7 +133,13 @@ private:
             pos = amp + 1;
         }
     }
-
+/*
+%xx 十六进制转字符
+遇到%，读取后面 2 位十六进制数字，转为 ASCII 字符；
+%20 → 空格，%2B → +，%E4%B8%AD → 中
++ 替换为空格
+QueryString 规范中 + 等价于空格
+*/
     static std::string url_decode(const std::string& s) {
         std::string result;
         for (size_t i = 0; i < s.size(); ++i) {

@@ -93,7 +93,7 @@ public:
         MYSQL* conn = pool_.front();
         pool_.pop();
 
-        if (mysql_ping(conn) != 0) {
+        if (mysql_ping(conn) != 0) { // 为0连接正常，可直接拿去执行 SQL；非0说明链接断了，关闭原链接，重新创造
             mysql_close(conn);
             conn = create_connection();
         }
