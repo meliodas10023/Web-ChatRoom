@@ -5,9 +5,10 @@ build/
 
 # Binaries
 chatserver
-benchmark
-ws_bench
+benchmark.*
+ws_bench.*
 
 # IDE
 .vscode/
 .claude/
+*.pdf
