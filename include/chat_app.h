@@ -41,6 +41,7 @@
 #include "websocket.h"
 #include "chat_page.h"
 #include "router.h"
+#include "logger.h"
 #include <random>
 #include <sstream>
 #include <ctime>
@@ -272,13 +273,12 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                 std::string accept_key = ws_crypto::websocket_accept_key(ws_key);
                 std::string token = req.params.count("token") ? req.params["token"] : "";
 
-                std::cerr << "[WS] fd=" << client_fd << " upgrade request, token=" 
-                          << token.substr(0, 8) << "..." << std::endl;
+                LOG_INFO("WS fd={} upgrade request, token={}...", client_fd, token.substr(0, 8));
 
                 // 通过 Redis 验证 token 对应的用户身份
                 auto user_result = co_await AsyncRedisCommand(redis, "GET %s", "token:" + token);
                 if (user_result->reply_type != REDIS_REPLY_STRING || user_result->reply_str.empty()) {
-                    std::cerr << "[WS] fd=" << client_fd << " token invalid, reject" << std::endl;
+                    LOG_WARN("WS fd={} token invalid, reject", client_fd);
                     HttpResponse resp = HttpResponse::error(401, "Unauthorized");
                     std::string data = resp.serialize();
                     size_t off = 0;
@@ -290,8 +290,7 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                     goto cleanup;
                 }
                 std::string ws_username = user_result->reply_str;
-                std::cerr << "[WS] fd=" << client_fd << " user=" << ws_username 
-                          << " handshake ok" << std::endl;
+                LOG_INFO("WS fd={} user={} handshake ok", client_fd, ws_username);
 
                 // ----- 发送 WebSocket 101 握手响应 -----
                 // 按照 RFC 6455，服务端必须返回 101 状态码和计算好的 Accept 密钥
@@ -349,7 +348,7 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                 // ========== WebSocket 消息循环 ==========
                 // 握手完成后，连接已从 HTTP 切换为 WebSocket 协议
                 // 此循环持续读取客户端发来的 WebSocket 帧，直到连接关闭
-                std::cerr << "[WS] fd=" << client_fd << " entering msg loop" << std::endl;
+                LOG_INFO("WS fd={} entering msg loop", client_fd);
                 while (true) {
                     // ----- 读取 WebSocket 帧头（2 字节）-----
                     // 第 1 字节: FIN 位 + opcode（操作码）
@@ -362,12 +361,11 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                             n = co_await AsyncRead(client_fd, (char*)header, 2);
                             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
                                 retries++;
-                                std::cerr << "[WS] fd=" << client_fd << " EAGAIN retry #" << retries << std::endl;
+                                LOG_DEBUG("WS fd={} EAGAIN retry #{}", client_fd, retries);
                             }
                         } while (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR));
                         if (n <= 0) {
-                            std::cerr << "[WS] fd=" << client_fd << " read header n=" << n 
-                                      << " errno=" << errno << " retries=" << retries << std::endl;
+                            LOG_WARN("WS fd={} read header n={} errno={} retries={}", client_fd, n, errno, retries);
                             break;
                         }
                         // 可能只读到 1 字节（TCP 分片），需要继续读第 2 字节
@@ -467,8 +465,7 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                 }
 
             ws_cleanup:
-                std::cerr << "[WS] fd=" << client_fd << " user=" << ws_username 
-                          << " disconnected" << std::endl;
+                LOG_INFO("WS fd={} user={} disconnected", client_fd, ws_username);
                 g_ws_manager.remove(client_fd);
                 goto cleanup;   // WebSocket 连接结束后直接关闭 TCP
             }

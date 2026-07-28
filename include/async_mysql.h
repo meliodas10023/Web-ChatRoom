@@ -14,6 +14,7 @@
 #pragma once
 
 #include "coro_net.h"
+#include "logger.h"
 #include <mysql/mysql.h>
 #include <functional>
 #include <future>
@@ -119,7 +120,7 @@ private:
         if (!mysql_real_connect(conn, host_.c_str(), user_.c_str(),
                                 password_.c_str(), db_.c_str(), port_,
                                 nullptr, 0)) {
-            std::cerr << "[MySQLPool] Connect failed: " << mysql_error(conn) << std::endl;
+            LOG_ERROR("MySQLPool connect failed: {}", mysql_error(conn));
             mysql_close(conn);
             return nullptr;
         }

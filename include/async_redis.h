@@ -10,6 +10,7 @@
 #pragma once
 
 #include "coro_net.h"
+#include "logger.h"
 #include <hiredis/hiredis.h>
 #include <hiredis/async.h>
 
@@ -32,8 +33,8 @@ public:
     {
         ctx_ = redisAsyncConnect(host.c_str(), port);
         if (!ctx_ || ctx_->err) {
-            std::cerr << "Worker " << worker->id() << " Redis connect failed: "
-                      << (ctx_ ? ctx_->errstr : "null") << std::endl;
+            LOG_ERROR("Worker {} Redis connect failed: {}", worker->id(),
+                      ctx_ ? ctx_->errstr : "null");
             ctx_ = nullptr;
             return;
         }

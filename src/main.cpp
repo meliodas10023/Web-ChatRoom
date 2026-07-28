@@ -17,6 +17,7 @@
  */
 
 #include "chat_app.h"    // 包含聊天应用的业务逻辑和前端页面
+#include "logger.h"      // 异步日志系统
 #include <csignal>       // 包含信号处理函数（用于忽略SIGPIPE信号）
 
 // ============================================================================
@@ -104,7 +105,7 @@ void init_mysql_tables(MySQLPool* pool) {
     MYSQL* conn = pool->acquire();
     if (!conn) {
         // 连接获取失败，输出错误信息
-        std::cerr << "[Init] Failed to get MySQL connection" << std::endl;
+        LOG_ERROR("Failed to get MySQL connection");
         return;
     }
 
@@ -121,7 +122,7 @@ void init_mysql_tables(MySQLPool* pool) {
     // 执行SQL语句
     if (mysql_real_query(conn, create_table, strlen(create_table)) != 0) {
         // 执行失败，输出错误信息
-        std::cerr << "[Init] Create table failed: " << mysql_error(conn) << std::endl;
+        LOG_ERROR("Create table failed: {}", mysql_error(conn));
     } else {
         // 执行成功，输出成功信息
         std::cout << "[Init] MySQL table 'users' ready" << std::endl;
@@ -213,6 +214,9 @@ int main(int argc, char* argv[]) {
     // 默认行为是终止程序，这里设置为忽略，让write返回EPIPE错误
     signal(SIGPIPE, SIG_IGN);
 
+    // 初始化异步日志系统
+    Logger::init("logs/server.log", LogLevel::INFO);
+
     // ========================================================================
     // 第四步：初始化MySQL客户端库
     // ========================================================================
@@ -283,7 +287,7 @@ int main(int argc, char* argv[]) {
     int server_fd = create_server(port);
     if (server_fd < 0) {
         // 创建失败，输出错误并退出
-        std::cerr << "Failed to create server" << std::endl;
+        LOG_ERROR("Failed to create server");
         return 1;
     }
 
@@ -301,8 +305,8 @@ int main(int argc, char* argv[]) {
     }
 
     // 输出服务器启动信息
-    std::cout << "[Server] Listening on http://0.0.0.0:" << port << std::endl;
-    std::cout << "[Server] Open browser and visit http://127.0.0.1:" << port << std::endl;
+    LOG_INFO("Listening on http://0.0.0.0:{}", port);
+    LOG_INFO("Open browser and visit http://127.0.0.1:{}", port);
 
     // ========================================================================
     // 第十二步：主线程accept循环
