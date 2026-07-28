@@ -40,9 +40,33 @@
 #include "http_server.h"
 #include "websocket.h"
 #include "chat_page.h"
+#include "router.h"
 #include <random>
 #include <sstream>
 #include <ctime>
+
+// ==================== 路由注册 ====================
+
+// 创建全局路由器实例，注册所有 HTTP 路由
+inline Router create_router() {
+    Router router;
+
+    // 静态资源
+    router.get("/",                "index");
+    router.get("/style.css",       "static_css");
+    router.get("/app.js",          "static_js");
+
+    // API 路由
+    router.post("/api/register",   "register");
+    router.post("/api/login",      "login");
+    router.post("/api/messages",   "get_messages");
+    router.post("/api/send",       "send_message");
+
+    // WebSocket（使用通配符匹配 /ws?token=xxx）
+    router.any("/ws",              "websocket");
+
+    return router;
+}
 
 // ==================== 工具函数 ====================
 
@@ -235,10 +259,14 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
             req = HttpRequest{};
             if (!req.parse(raw)) goto cleanup;
 
+            // 路由匹配（static 局部变量，只初始化一次）
+            static Router router = create_router();
+
             // ========== WebSocket 升级检测 ==========
             // 浏览器通过发送带 "Upgrade: websocket" 头的 HTTP 请求来请求协议升级
             std::string upgrade_header = req.header("upgrade");
-            if (upgrade_header == "websocket" && req.path == "/ws") {
+            auto ws_match = router.match(req.method, req.path);
+            if (upgrade_header == "websocket" && ws_match.found && ws_match.handler_name == "websocket") {
                 // 提取 WebSocket 握手所需的密钥
                 std::string ws_key = req.header("sec-websocket-key");
                 std::string accept_key = ws_crypto::websocket_accept_key(ws_key);
@@ -457,23 +485,25 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                               conn_header.find("Keep-Alive") != std::string::npos);
             }
 
-            // ========== 路由分发 ==========
+            // ========== 路由分发（动态路由） ==========
             HttpResponse resp;
 
-            // --- GET / : 返回聊天应用的 HTML 前端页面 ---
-            if (req.method == "GET" && req.path == "/") {
+            // 匹配路由
+            auto match = router.match(req.method, req.path);
+
+            if (!match.found) {
+                resp = HttpResponse::error(404, "Not Found");
+            }
+            else if (match.handler_name == "index") {
+                // GET / → 返回首页
                 resp = serve_static("/index.html");
             }
-            // --- GET /style.css, /app.js : 静态资源 ---
-            else if (req.method == "GET" &&
-                     (req.path == "/style.css" || req.path == "/app.js")) {
+            else if (match.handler_name == "static_css" || match.handler_name == "static_js") {
+                // GET /style.css, /app.js → 静态资源
                 resp = serve_static(req.path);
             }
-            // --- POST /api/register : 用户注册 ---
-            // 请求体 JSON: {"username": "xxx", "password": "xxx"}
-            // 流程：校验参数 → 哈希密码 → INSERT IGNORE 到 MySQL
-            //       affected_rows == 0 表示用户名已存在（UNIQUE 约束）
-            else if (req.method == "POST" && req.path == "/api/register") {
+            else if (match.handler_name == "register") {
+                // POST /api/register → 用户注册
                 std::string username = req.json_get("username");
                 std::string password = req.json_get("password");
 
@@ -500,10 +530,8 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                     }
                 }
             }
-            // --- POST /api/login : 用户登录 ---
-            // 流程：校验参数 → 哈希密码 → 查询 MySQL 验证
-            //       成功后生成 token 存入 Redis（1 小时过期）
-            else if (req.method == "POST" && req.path == "/api/login") {
+            else if (match.handler_name == "login") {
+                // POST /api/login → 用户登录
                 std::string username = req.json_get("username");
                 std::string password = req.json_get("password");
 
@@ -521,9 +549,7 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
 
                     if (result.success && !result.rows.empty()) {
                         std::string tok = generate_token();
-                        // 将 token 存入 Redis：key="token:<token>", value=用户名
                         co_await AsyncRedisCommand(redis, "SET %s %s", "token:" + tok, username);
-                        // 设置 1 小时（3600 秒）过期
                         co_await AsyncRedisCommand(redis, "EXPIRE %s %s", "token:" + tok, "3600");
                         resp = HttpResponse::json("{\"token\":\"" + tok + "\",\"message\":\"登录成功\"}");
                     } else {
@@ -531,31 +557,9 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                     }
                 }
             }
-            // --- POST /api/send : 通过 HTTP 发送聊天消息（REST 备用接口）---
-            // 主要的消息发送走 WebSocket，此接口作为降级方案
-            else if (req.method == "POST" && req.path == "/api/send") {
+            else if (match.handler_name == "get_messages") {
+                // POST /api/messages → 获取历史消息
                 std::string tok = req.json_get("token");
-                std::string message = req.json_get("message");
-
-                if (tok.empty() || message.empty()) {
-                    resp = HttpResponse::error(400, "缺少参数");
-                } else {
-                    auto user_result = co_await AsyncRedisCommand(redis, "GET %s", "token:" + tok);
-                    if (user_result->reply_type != REDIS_REPLY_STRING || user_result->reply_str.empty()) {
-                        resp = HttpResponse::error(401, "未登录或登录已过期");
-                    } else {
-                        std::string username = user_result->reply_str;
-                        std::string time_str = current_time_str();
-                        std::string entry = username + "|" + time_str + "|" + message;
-                        co_await AsyncRedisCommand(redis, "RPUSH %s %s", "chatroom:messages", entry);
-                        co_await AsyncRedisCommand(redis, "LTRIM %s %s %s", "chatroom:messages", "-200", "-1");
-                        resp = HttpResponse::json("{\"message\":\"ok\"}");
-                    }
-                }
-            }
-            // --- GET /api/messages : 获取历史聊天消息（REST 备用接口）---
-            else if (req.method == "GET" && req.path == "/api/messages") {
-                std::string tok = req.params.count("token") ? req.params["token"] : "";
 
                 if (tok.empty()) {
                     resp = HttpResponse::error(401, "未登录");
@@ -564,7 +568,6 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                     if (user_result->reply_type != REDIS_REPLY_STRING || user_result->reply_str.empty()) {
                         resp = HttpResponse::error(401, "未登录或登录已过期");
                     } else {
-                        // 从 Redis list 拉取最近 100 条消息
                         auto msgs = co_await AsyncRedisCommand(redis, "LRANGE %s %s %s",
                                                                 "chatroom:messages", "-100", "-1");
                         std::string json = "{\"messages\":[";
@@ -592,9 +595,26 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                     }
                 }
             }
-            // --- 404 兜底 ---
-            else {
-                resp = HttpResponse::error(404, "Not Found");
+            else if (match.handler_name == "send_message") {
+                // POST /api/send → 发送消息
+                std::string tok = req.json_get("token");
+                std::string message = req.json_get("message");
+
+                if (tok.empty() || message.empty()) {
+                    resp = HttpResponse::error(400, "缺少参数");
+                } else {
+                    auto user_result = co_await AsyncRedisCommand(redis, "GET %s", "token:" + tok);
+                    if (user_result->reply_type != REDIS_REPLY_STRING || user_result->reply_str.empty()) {
+                        resp = HttpResponse::error(401, "未登录或登录已过期");
+                    } else {
+                        std::string username = user_result->reply_str;
+                        std::string time_str = current_time_str();
+                        std::string entry = username + "|" + time_str + "|" + message;
+                        co_await AsyncRedisCommand(redis, "RPUSH %s %s", "chatroom:messages", entry);
+                        co_await AsyncRedisCommand(redis, "LTRIM %s %s %s", "chatroom:messages", "-200", "-1");
+                        resp = HttpResponse::json("{\"message\":\"ok\"}");
+                    }
+                }
             }
 
             // ========== 设置连接管理头 ==========
