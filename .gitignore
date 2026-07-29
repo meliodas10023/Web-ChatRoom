@@ -9,6 +9,12 @@ benchmark
 ws_bench
 bench_layers
 
+# Uploads
+uploads/
+
+# Logs
+logs/
+
 # IDE
 .vscode/
 .claude/

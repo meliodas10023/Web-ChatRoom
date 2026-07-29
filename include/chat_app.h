@@ -45,6 +45,9 @@
 #include <random>
 #include <sstream>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 
 // ==================== 路由注册 ====================
 
@@ -62,6 +65,10 @@ inline Router create_router() {
     router.post("/api/login",      "login");
     router.post("/api/messages",   "get_messages");
     router.post("/api/send",       "send_message");
+    router.post("/api/upload",     "upload");
+
+    // 静态资源（通配符匹配 /uploads/* 下的文件）
+    router.get("/uploads/*",       "uploaded_file");
 
     // WebSocket（使用通配符匹配 /ws?token=xxx）
     router.any("/ws",              "websocket");
@@ -90,6 +97,70 @@ inline std::string generate_token() {
     for (int i = 0; i < 32; ++i)
         token += charset[rng() % (sizeof(charset) - 1)];
     return token;
+}
+
+/**
+ * generate_uuid - 生成 UUID 格式的唯一标识符
+ * 用于上传文件重命名，防止文件名冲突和路径遍历攻击
+ * 格式：xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx
+ */
+inline std::string generate_uuid() {
+    static thread_local std::mt19937 rng(std::random_device{}());
+    std::uniform_int_distribution<uint32_t> dist(0, 0xFFFFFFFF);
+
+    uint32_t a = dist(rng);
+    uint16_t b = dist(rng) & 0xFFFF;
+    uint16_t c = (dist(rng) & 0x0FFF) | 0x4000;  // version 4
+    uint16_t d = (dist(rng) & 0x3FFF) | 0x8000;  // variant 1
+    uint32_t e = dist(rng);
+    uint16_t f = dist(rng) & 0xFFFF;
+
+    std::ostringstream oss;
+    oss << std::hex << std::setfill('0')
+        << std::setw(8) << a << "-"
+        << std::setw(4) << b << "-"
+        << std::setw(4) << c << "-"
+        << std::setw(4) << d << "-"
+        << std::setw(8) << e << std::setw(4) << f;
+    return oss.str();
+}
+
+/**
+ * get_file_extension - 从文件名中提取扩展名
+ * 例如 "photo.jpg" → ".jpg"
+ */
+inline std::string get_file_extension(const std::string& filename) {
+    size_t dot = filename.rfind('.');
+    if (dot == std::string::npos) return "";
+    return filename.substr(dot);
+}
+
+/**
+ * ensure_upload_dir - 确保上传目录存在
+ * 在服务器启动时调用，创建 uploads/ 目录
+ */
+inline void ensure_upload_dir() {
+    std::filesystem::create_directories("uploads");
+}
+
+/**
+ * extract_json_string - 从 JSON 字符串中提取指定 key 的 string 值
+ * 简单实现，不引入第三方 JSON 库
+ * 例如：extract_json_string("{\"type\":\"image\"}", "type") → "image"
+ */
+inline std::string extract_json_string(const std::string& json, const std::string& key) {
+    std::string search = "\"" + key + "\"";
+    size_t pos = json.find(search);
+    if (pos == std::string::npos) return "";
+    pos = json.find(':', pos + search.size());
+    if (pos == std::string::npos) return "";
+    pos++;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) pos++;
+    if (pos >= json.size() || json[pos] != '"') return "";
+    pos++;
+    size_t end = json.find('"', pos);
+    if (end == std::string::npos) return "";
+    return json.substr(pos, end - pos);
 }
 
 /**
@@ -200,6 +271,9 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
     char buf[8192];         // 读取缓冲区，单次最多读 8KB
     std::string leftover;   // 管道化请求的剩余数据：TCP 是字节流，一次 read 可能读到下一个请求的开头
 
+    // 路由表（只初始化一次，所有协程共享）
+    static Router router = create_router();
+
     // ===== Keep-Alive 主循环 =====
     // HTTP/1.1 默认启用 Keep-Alive，同一 TCP 连接可以串行处理多个请求
     // 每次迭代处理一个完整的 HTTP 请求-响应周期
@@ -259,9 +333,6 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
             // 用完整数据重新解析（此时 body 已包含在 raw 中）
             req = HttpRequest{};
             if (!req.parse(raw)) goto cleanup;
-
-            // 路由匹配（static 局部变量，只初始化一次）
-            static Router router = create_router();
 
             // ========== WebSocket 升级检测 ==========
             // 浏览器通过发送带 "Upgrade: websocket" 头的 HTTP 请求来请求协议升级
@@ -447,10 +518,28 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                     
                     */
                     if (opcode == WS_TEXT && !payload.empty()) {
-                        // 文本帧：客户端发来的聊天消息（纯文本内容）
+                        // 文本帧：客户端发来的聊天消息
                         std::string time_str = current_time_str();
-                        // 消息持久化格式："用户名|时间|内容"
-                        std::string entry = ws_username + "|" + time_str + "|" + payload;
+
+                        // 尝试解析 JSON（文件/图片消息）
+                        std::string msg_type = "text";
+                        std::string msg_url;
+                        std::string msg_name;
+                        std::string msg_text = payload;
+
+                        // 简单检测是否是 JSON（以 { 开头）
+                        if (!payload.empty() && payload[0] == '{') {
+                            std::string type_val = extract_json_string(payload, "type");
+                            if (!type_val.empty()) {
+                                msg_type = type_val;
+                                msg_url = extract_json_string(payload, "url");
+                                msg_name = extract_json_string(payload, "name");
+                                msg_text = "";  // 文件消息没有文本
+                            }
+                        }
+
+                        // 消息持久化格式："用户名|时间|类型|内容|url|name"
+                        std::string entry = ws_username + "|" + time_str + "|" + msg_type + "|" + msg_text + "|" + msg_url + "|" + msg_name;
 
                         // 存入 Redis list，保留最近 200 条
                         co_await AsyncRedisCommand(redis, "RPUSH %s %s", "chatroom:messages", entry);
@@ -459,7 +548,16 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                         // 构造 JSON 并广播给所有在线的 WebSocket 客户端
                         std::string json_msg = "{\"user\":\"" + json_escape(ws_username)
                             + "\",\"time\":\"" + json_escape(time_str)
-                            + "\",\"text\":\"" + json_escape(payload) + "\"}";
+                            + "\",\"type\":\"" + json_escape(msg_type) + "\"";
+                        if (msg_type == "text") {
+                            json_msg += ",\"text\":\"" + json_escape(msg_text) + "\"";
+                        } else {
+                            json_msg += ",\"url\":\"" + json_escape(msg_url) + "\"";
+                            if (!msg_name.empty()) {
+                                json_msg += ",\"name\":\"" + json_escape(msg_name) + "\"";
+                            }
+                        }
+                        json_msg += "}";
                         g_ws_manager.broadcast(json_msg);
                     }
                 }
@@ -574,17 +672,36 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                             bool first = true;
                             while (std::getline(iss, line)) {
                                 if (line.empty()) continue;
-                                size_t p1 = line.find('|');
-                                size_t p2 = line.find('|', p1 + 1);
-                                if (p1 == std::string::npos || p2 == std::string::npos) continue;
-                                std::string user = line.substr(0, p1);
-                                std::string time = line.substr(p1 + 1, p2 - p1 - 1);
-                                std::string text = line.substr(p2 + 1);
+                                // 新格式: "用户名|时间|类型|文本|url|name"
+                                std::vector<std::string> parts;
+                                std::istringstream line_ss(line);
+                                std::string part;
+                                while (std::getline(line_ss, part, '|')) {
+                                    parts.push_back(part);
+                                }
+                                if (parts.size() < 3) continue;  // 兼容旧格式
+
+                                std::string user = parts[0];
+                                std::string time = parts[1];
+                                std::string type = parts[2];
+                                std::string text = parts.size() > 3 ? parts[3] : "";
+                                std::string url = parts.size() > 4 ? parts[4] : "";
+                                std::string name = parts.size() > 5 ? parts[5] : "";
+
                                 if (!first) json += ",";
                                 first = false;
                                 json += "{\"user\":\"" + json_escape(user)
                                       + "\",\"time\":\"" + json_escape(time)
-                                      + "\",\"text\":\"" + json_escape(text) + "\"}";
+                                      + "\",\"type\":\"" + json_escape(type) + "\"";
+                                if (type == "text") {
+                                    json += ",\"text\":\"" + json_escape(text) + "\"";
+                                } else {
+                                    json += ",\"url\":\"" + json_escape(url) + "\"";
+                                    if (!name.empty()) {
+                                        json += ",\"name\":\"" + json_escape(name) + "\"";
+                                    }
+                                }
+                                json += "}";
                             }
                         }
                         json += "]}";
@@ -610,6 +727,105 @@ inline FireAndForget handle_http_connection(int client_fd, Worker* worker,
                         co_await AsyncRedisCommand(redis, "RPUSH %s %s", "chatroom:messages", entry);
                         co_await AsyncRedisCommand(redis, "LTRIM %s %s %s", "chatroom:messages", "-200", "-1");
                         resp = HttpResponse::json("{\"message\":\"ok\"}");
+                    }
+                }
+            }
+            else if (match.handler_name == "upload") {
+                // POST /api/upload → 上传文件
+                // 验证 token
+                std::string tok = req.json_get("token");
+
+                // multipart/form-data 的 token 在 URL 参数中
+                if (tok.empty()) {
+                    tok = req.params.count("token") ? req.params["token"] : "";
+                }
+
+                if (tok.empty()) {
+                    resp = HttpResponse::error(401, "未登录");
+                } else {
+                    auto user_result = co_await AsyncRedisCommand(redis, "GET %s", "token:" + tok);
+                    if (user_result->reply_type != REDIS_REPLY_STRING || user_result->reply_str.empty()) {
+                        resp = HttpResponse::error(401, "未登录或登录已过期");
+                    } else {
+                        // 解析 multipart/form-data
+                        std::string content_type = req.header("content-type");
+                        std::string boundary = extract_boundary(content_type);
+
+                        if (boundary.empty()) {
+                            resp = HttpResponse::error(400, "无效的请求格式");
+                        } else {
+                            auto files = parse_multipart(req.body, boundary);
+                            if (files.empty()) {
+                                resp = HttpResponse::error(400, "没有文件");
+                            } else {
+                                const auto& file = files[0];
+
+                                // 文件大小限制 (10MB)
+                                if (file.data.size() > 10 * 1024 * 1024) {
+                                    resp = HttpResponse::error(400, "文件过大，最大 10MB");
+                                } else {
+                                    // 生成 UUID 文件名，保留原扩展名
+                                    std::string ext = get_file_extension(file.filename);
+                                    std::string new_filename = generate_uuid() + ext;
+                                    std::string save_path = "uploads/" + new_filename;
+
+                                    // 保存文件
+                                    std::ofstream out(save_path, std::ios::binary);
+                                    if (!out.is_open()) {
+                                        resp = HttpResponse::error(500, "保存文件失败");
+                                    } else {
+                                        out.write(file.data.data(), file.data.size());
+                                        out.close();
+
+                                        // 返回文件 URL
+                                        std::string url = "/uploads/" + new_filename;
+                                        resp = HttpResponse::json(
+                                            "{\"url\":\"" + json_escape(url)
+                                            + "\",\"name\":\"" + json_escape(file.filename)
+                                            + "\",\"size\":" + std::to_string(file.data.size()) + "}");
+
+                                        LOG_INFO("File uploaded: {} -> {} ({} bytes)",
+                                                 file.filename, new_filename, file.data.size());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else if (match.handler_name == "uploaded_file") {
+                // GET /uploads/* → 返回上传的文件
+                // 提取文件名（去掉 /uploads/ 前缀）
+                std::string filename = match.remaining_path;
+
+                // 安全检查：防止路径遍历攻击
+                if (filename.find("..") != std::string::npos ||
+                    filename.find('/') != std::string::npos) {
+                    resp = HttpResponse::error(403, "Forbidden");
+                } else {
+                    std::string filepath = "uploads/" + filename;
+                    std::ifstream file(filepath, std::ios::binary);
+                    if (!file.is_open()) {
+                        resp = HttpResponse::error(404, "文件不存在");
+                    } else {
+                        // 读取文件内容
+                        std::ostringstream oss;
+                        oss << file.rdbuf();
+                        std::string content = oss.str();
+
+                        // 根据扩展名设置 Content-Type
+                        std::string ct = "application/octet-stream";
+                        std::string ext = get_file_extension(filename);
+                        if (ext == ".jpg" || ext == ".jpeg") ct = "image/jpeg";
+                        else if (ext == ".png") ct = "image/png";
+                        else if (ext == ".gif") ct = "image/gif";
+                        else if (ext == ".webp") ct = "image/webp";
+                        else if (ext == ".pdf") ct = "application/pdf";
+
+                        resp = HttpResponse::ok(content, ct);
+
+                        // 设置缓存头（上传的文件一般不会变）
+                        resp.headers["Cache-Control"] = "public, max-age=86400";
                     }
                 }
             }

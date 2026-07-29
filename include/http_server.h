@@ -236,3 +236,106 @@ inline std::string json_escape(const std::string& s) {
     }
     return r;
 }
+
+// ==================== Multipart 解析器 ====================
+
+struct MultipartFile {
+    std::string filename;
+    std::string content_type;
+    std::string data;
+};
+
+/**
+ * 解析 multipart/form-data 请求体
+ *
+ * @param body      原始请求体
+ * @param boundary  分隔符（从 Content-Type 头中获取）
+ * @return          解析出的文件列表
+ *
+ * multipart/form-data 格式：
+ *   --boundary\r\n
+ *   Content-Disposition: form-data; name="file"; filename="photo.jpg"\r\n
+ *   Content-Type: image/jpeg\r\n
+ *   \r\n
+ *   [文件二进制数据]
+ *   \r\n
+ *   --boundary--\r\n
+ */
+inline std::vector<MultipartFile> parse_multipart(const std::string& body,
+                                                   const std::string& boundary) {
+    std::vector<MultipartFile> files;
+    std::string delimiter = "--" + boundary;
+    std::string end_delimiter = delimiter + "--";
+
+    size_t pos = 0;
+    while (pos < body.size()) {
+        // 找到下一个 delimiter
+        size_t start = body.find(delimiter, pos);
+        if (start == std::string::npos) break;
+
+        // 跳过 delimiter 和 \r\n
+        start = body.find("\r\n", start);
+        if (start == std::string::npos) break;
+        start += 2;
+
+        // 找到 header 和 body 的分界（\r\n\r\n）
+        size_t header_end = body.find("\r\n\r\n", start);
+        if (header_end == std::string::npos) break;
+
+        std::string headers = body.substr(start, header_end - start);
+        size_t data_start = header_end + 4;
+
+        // 找到下一个 delimiter 的位置（文件数据结束）
+        size_t data_end = body.find(delimiter, data_start);
+        if (data_end == std::string::npos) break;
+
+        // 去掉末尾的 \r\n
+        std::string file_data = body.substr(data_start, data_end - data_start - 2);
+
+        // 解析 Content-Disposition 头
+        MultipartFile file;
+        file.data = file_data;
+
+        // 提取 filename
+        size_t fn_pos = headers.find("filename=\"");
+        if (fn_pos != std::string::npos) {
+            fn_pos += 10;
+            size_t fn_end = headers.find("\"", fn_pos);
+            file.filename = headers.substr(fn_pos, fn_end - fn_pos);
+        }
+
+        // 提取 Content-Type
+        size_t ct_pos = headers.find("Content-Type:");
+        if (ct_pos != std::string::npos) {
+            ct_pos += 13;
+            while (ct_pos < headers.size() && headers[ct_pos] == ' ') ct_pos++;
+            size_t ct_end = headers.find("\r\n", ct_pos);
+            if (ct_end == std::string::npos) ct_end = headers.size();
+            file.content_type = headers.substr(ct_pos, ct_end - ct_pos);
+        }
+
+        if (!file.filename.empty()) {
+            files.push_back(std::move(file));
+        }
+
+        pos = data_end;
+    }
+
+    return files;
+}
+
+// 从 Content-Type 头中提取 boundary
+inline std::string extract_boundary(const std::string& content_type) {
+    size_t pos = content_type.find("boundary=");
+    if (pos == std::string::npos) return "";
+    pos += 9;
+    // boundary 可能被引号包裹
+    if (pos < content_type.size() && content_type[pos] == '"') {
+        pos++;
+        size_t end = content_type.find('"', pos);
+        return content_type.substr(pos, end - pos);
+    }
+    size_t end = content_type.find(';', pos);
+    if (end == std::string::npos) end = content_type.size();
+    return content_type.substr(pos, end - pos);
+}

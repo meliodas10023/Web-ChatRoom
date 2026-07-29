@@ -52,7 +52,18 @@ function addBubble(m){
 
   const bbl=document.createElement('div');
   bbl.className='msg-bubble';
-  bbl.textContent=m.text;
+
+  // 根据消息类型渲染不同内容
+  if(m.type==='image'){
+    // 图片消息：显示缩略图，点击可放大
+    bbl.innerHTML='<img src="'+esc(m.url)+'" class="msg-image" onclick="window.open(this.src)" alt="image">';
+  } else if(m.type==='file'){
+    // 文件消息：显示文件名和下载链接
+    bbl.innerHTML='<div class="msg-file"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm4 18H6V4h7v5h5v11z"/></svg><a href="'+esc(m.url)+'" target="_blank" download="'+esc(m.name)+'">'+esc(m.name||'file')+'</a></div>';
+  } else {
+    // 文本消息
+    bbl.textContent=m.text;
+  }
   body.appendChild(bbl);
 
   if(m.time){
@@ -68,10 +79,50 @@ function addBubble(m){
   el.scrollTop=el.scrollHeight;
 
   const desc=document.getElementById('roomDesc');
-  if(desc) desc.textContent=m.user+': '+m.text;
+  if(desc) desc.textContent=m.user+': '+(m.text||(m.type==='image'?'[图片]':'[文件]'));
 
   const cnt=document.getElementById('onlineCount');
   if(cnt && ws && ws.readyState===1) cnt.textContent='online';
+}
+
+// 文件上传处理
+async function handleFileSelect(input){
+  const file=input.files[0];
+  if(!file)return;
+
+  // 文件大小限制 10MB
+  if(file.size>10*1024*1024){
+    alert('文件过大，最大 10MB');
+    input.value='';
+    return;
+  }
+
+  // 创建 FormData
+  const formData=new FormData();
+  formData.append('file',file);
+
+  try{
+    // 上传文件
+    const r=await fetch(API+'/api/upload?token='+token,{method:'POST',body:formData});
+    const d=await r.json();
+
+    if(r.ok){
+      // 上传成功，通过 WebSocket 发送消息
+      const msg={type:'image',url:d.url,name:d.name};
+      // 判断是否是图片
+      if(!file.type.startsWith('image/')){
+        msg.type='file';
+      }
+      ws.send(JSON.stringify(msg));
+    }else{
+      alert(d.error||'上传失败');
+    }
+  }catch(e){
+    alert('上传失败: '+e.message);
+  }
+
+  // 清空 input
+  input.value='';
 }
 
 function connectWebSocket(){
